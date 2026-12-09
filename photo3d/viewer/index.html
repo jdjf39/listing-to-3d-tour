@@ -1,0 +1,129 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Den on Daniels: 3D tour</title>
+<style>
+html,body{margin:0;height:100%;background:#0b0c0e;overflow:hidden;font-family:-apple-system,system-ui,sans-serif;color:#fff;touch-action:none}
+canvas{display:block}
+#hud{position:fixed;left:16px;top:16px;background:rgba(20,22,26,.62);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:12px 14px;max-width:380px}
+#top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+#hud h1{font-size:15px;margin:0}#hud p{font-size:12px;opacity:.72;margin:0 0 8px;line-height:1.4}
+.row{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;white-space:nowrap}
+button.on{background:#fff;color:#111}
+#nav{display:flex;align-items:center;gap:10px;margin:6px 0 10px}#nav button{font-size:16px;padding:8px 14px}
+#where{flex:1;text-align:center}#room{font-size:15px;font-weight:600}#count{font-size:11px;opacity:.6}
+#list button{padding:4px 8px;font-size:11px}
+#show{position:fixed;left:16px;top:16px;display:none}
+#load{position:fixed;left:50%;top:16px;transform:translateX(-50%);font-size:12px;background:rgba(0,0,0,.5);padding:6px 12px;border-radius:20px;pointer-events:none}
+@media (max-width:700px){#hud{left:8px;right:8px;top:auto;bottom:8px;max-width:none}#list,#hint{display:none}}
+</style>
+<script type="importmap">{"imports":{
+ "three":"./node_modules/three/build/three.module.js",
+ "three/addons/":"./node_modules/three/examples/jsm/",
+ "@sparkjsdev/spark":"./node_modules/@sparkjsdev/spark/dist/spark.module.js"}}</script>
+</head><body>
+<div id="hud"><div id="top"><h1>Den on Daniels: 3D tour</h1><button id="hide">Hide</button></div>
+<p id="hint">Drag to look around. Use the arrows (or your arrow keys) to walk through the house. Made from the 27 listing photos.</p>
+<div id="nav"><button id="prev" aria-label="Back">&#9664;</button><div id="where"><div id="room">…</div><div id="count"></div></div><button id="next" aria-label="Next">&#9654;</button></div>
+<div class="row" id="list"></div>
+<button id="auto" class="on">Auto drift: on</button></div>
+<button id="show">Show menu</button>
+<div id="load">Loading…</div>
+<script type="module">
+import * as THREE from "three";
+import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(50,innerWidth/innerHeight,0.02,500);
+const renderer=new THREE.WebGLRenderer({antialias:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+scene.add(new SparkRenderer({renderer}));
+const load=document.getElementById('load');
+const V=(a)=>new THREE.Vector3(a[0],a[2],-a[1]); // blender z-up -> three y-up
+let TOUR=[['p23','Outside'],['p21','Stairs to the deck'],['p22','Ground floor entry'],['p14','The deck'],['p15','Deck seating'],['p03','Doors into the living room'],
+ ['p09','Living room + kitchen'],['p02','Living room'],['p05','TV wall'],['p10','Living room, low view'],['p26','TV console'],
+ ['p11','Kitchen'],['p12','Kitchen sink'],['p13','Kitchen counter'],['p04','Stove'],['p24','Coffee bar'],['p25','Kitchen shelves'],
+ ['p01','Bedroom'],['p16','Bedroom, bed'],['p06','Bedroom, window'],['p18','Bedroom, side'],['p17','Bedroom closet'],
+ ['p07','Bathroom'],['p08','Shower'],['p19','Shower niche'],['p20','Bathroom vanity'],['p27','Den on Daniels']];
+const fills={},fulls={},cache={};let man=null, world=null, single=null, mode=null;
+let fit={vfov:50,aspect:1.5}, base={pos:new THREE.Vector3(),fwd:new THREE.Vector3(0,0,-1),up:new THREE.Vector3(0,1,0)};
+let wide=1,yaw=0,pitch=0,auto=true,drag=null,lookRange=0.05,driftAmt=0.035;
+const pending=new Set();
+function track(m){pending.add(m);load.style.display='block';m.initialized.then(()=>{pending.delete(m);if(!pending.size)load.style.display='none'})}
+function setBtn(id){document.querySelectorAll('#list button').forEach(b=>b.classList.toggle('on',b.dataset.id===id))}
+// fov that keeps the view inside the photo's frustum (no black), zoom>1 adds margin
+function fitFov(vfov,aspect,zoom){const tv=Math.tan(THREE.MathUtils.degToRad(vfov)/2),th=tv*aspect;const wa=innerWidth/innerHeight;const t=Math.min(tv,th/wa)/zoom;return THREE.MathUtils.radToDeg(2*Math.atan(t))}
+let flight=null;
+function goSpot(n){
+  if(single){scene.remove(single);single=null}
+  const fromHouse=mode==='house';
+  world.visible=true;mode='house';location.hash=n;
+  for(const k in fulls)fulls[k].visible=(k===n);
+  if(!fulls[n]){const m=new SplatMesh({url:`world/${n}.ply`});fulls[n]=m;world.add(m)}
+  for(const k in fills)fills[k].visible=(k===n);
+  if(!fills[n]){const m=new SplatMesh({url:`world/${n}_spot.ply`});fills[n]=m;world.add(m)}
+  track(fulls[n]);track(fills[n]);
+  const c=man[n];const to={pos:V(c.pos),fwd:V(c.fwd).normalize(),up:V(c.up).normalize()};
+  fit={vfov:c.vfov,aspect:c.aspect};lookRange=0.32;driftAmt=0.06;
+  flight=fromHouse?{from:{pos:cur.pos.clone(),fwd:cur.fwd.clone(),up:cur.up.clone()},to,t0:performance.now(),dur:1400}:null;
+  base=to;yaw=0;pitch=0;
+}
+function goSingle(n,f){
+  if(world)world.visible=false;mode='single';location.hash=n;flight=null;
+  if(single)scene.remove(single);
+  if(!cache[n]){const m=new SplatMesh({url:`out2/${n}.ply`});m.quaternion.set(1,0,0,0);cache[n]=m}
+  track(cache[n]);single=cache[n];scene.add(single);
+  fit={vfov:f.vfov,aspect:f.aspect};wide=WIDE[n]||1;lookRange=0.05+(wide-1)*0.45;driftAmt=0.035+(wide-1)*0.12;
+  base={pos:new THREE.Vector3(0,0,0),fwd:new THREE.Vector3(0,0,-1),up:new THREE.Vector3(0,1,0)};yaw=0;pitch=0;
+}
+const ab=document.getElementById('auto');
+function setAuto(a){auto=a;ab.textContent='Auto drift: '+(a?'on':'off');ab.classList.toggle('on',a)}
+ab.onclick=()=>setAuto(!auto);
+addEventListener('pointerdown',e=>{if(e.target.closest('#hud')||e.target.closest('button'))return;drag={x:e.clientX,y:e.clientY,yaw,pitch};setAuto(false)});
+addEventListener('pointermove',e=>{if(!drag)return;const k=0.003;yaw=THREE.MathUtils.clamp(drag.yaw+(e.clientX-drag.x)*k,-lookRange,lookRange);pitch=THREE.MathUtils.clamp(drag.pitch+(e.clientY-drag.y)*k,-lookRange*.6,lookRange*.6)});
+addEventListener('pointerup',()=>drag=null);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;renderer.setSize(innerWidth,innerHeight)});
+const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+let cur={pos:new THREE.Vector3(),fwd:new THREE.Vector3(0,0,-1),up:new THREE.Vector3(0,1,0)};
+renderer.setAnimationLoop(t=>{
+  if(flight){const k=Math.min(1,(performance.now()-flight.t0)/flight.dur),e=ease(k);
+    cur={pos:flight.from.pos.clone().lerp(flight.to.pos,e),fwd:flight.from.fwd.clone().lerp(flight.to.fwd,e).normalize(),up:flight.from.up.clone().lerp(flight.to.up,e).normalize()};
+    if(k>=1)flight=null}
+  else cur=base;
+  let y=yaw,p=pitch;if(auto){y=Math.sin(t*0.0004)*driftAmt;p=Math.sin(t*0.00027)*driftAmt*0.35}
+  const right=new THREE.Vector3().crossVectors(cur.fwd,cur.up).normalize();
+  const fwd=cur.fwd.clone().applyAxisAngle(cur.up,-y).applyAxisAngle(right,-p);
+  // single photos: orbit a pivot 3 m ahead so the parallax reads as depth; house: look from the photo spot
+  if(mode==='single'){const piv=cur.pos.clone().addScaledVector(cur.fwd,3);camera.position.copy(piv).addScaledVector(fwd,-3)}
+  else camera.position.copy(cur.pos);
+  camera.up.copy(cur.up);camera.lookAt(camera.position.clone().add(fwd));
+  // the further you look away from a single photo, the more we zoom so edges stay covered
+  // widened photos have real (generated) room past the original frame, so they need less safety zoom
+  const zoom=(mode==='single'?Math.max(1.0,1.06+(Math.abs(y)+Math.abs(p))*2.2-(wide-1)*1.6):1.0);
+  camera.fov=fitFov(fit.vfov,fit.aspect,zoom);camera.updateProjectionMatrix();
+  renderer.render(scene,camera);
+});
+// focal per photo (2560-wide px) -> vfov
+const FOC=await (await fetch('focal.json')).json();
+// optional: widen.json {name: ratio} for photos widened with photo3d/widen.py (more room to look around)
+const WIDE=await fetch('widen.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
+// photos.json {name:[w,h]} is written by photo3d/serve.sh; it tells portrait from landscape photos
+const PJ=await fetch('photos.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
+const ASP=Object.fromEntries(Object.entries(PJ).map(([k,v])=>[k,v[0]/v[1]]));
+man=await (await fetch('world/manifest.json')).json();
+world=new THREE.Group();world.rotation.x=-Math.PI/2;scene.add(world); // z-up data
+// tour.json = [[name,label],...] in walking order (see photo3d/tour.example.json); the list above is the Den on Daniels example
+const TJ=await fetch('tour.json').then(r=>r.ok?r.json():null).catch(()=>null);if(TJ)TOUR=TJ;
+const list=document.getElementById('list');let idx=0;
+function go(i){idx=(i+TOUR.length)%TOUR.length;const [n,label]=TOUR[idx];
+  document.getElementById('room').textContent=label;
+  document.getElementById('count').textContent=`${idx+1} of ${TOUR.length}`+(man[n]?' · look around':'');
+  if(man[n])goSpot(n);else{const a=ASP[n]||2560/1707,H=2560/a;goSingle(n,{vfov:THREE.MathUtils.radToDeg(2*Math.atan(H/2/FOC[n])),aspect:a})}
+  setBtn(n);
+  const nx=TOUR[(idx+1)%TOUR.length][0];if(!man[nx]&&!cache[nx]){const m=new SplatMesh({url:`out2/${nx}.ply`});m.quaternion.set(1,0,0,0);cache[nx]=m}}
+TOUR.forEach(([n,label],i)=>{const b=document.createElement('button');b.textContent=label;b.dataset.id=n;b.onclick=()=>go(i);list.appendChild(b)});
+document.getElementById('prev').onclick=()=>go(idx-1);document.getElementById('next').onclick=()=>go(idx+1);
+addEventListener('keydown',e=>{if(e.key==='ArrowRight')go(idx+1);if(e.key==='ArrowLeft')go(idx-1)});
+document.getElementById('hide').onclick=()=>{document.getElementById('hud').style.display='none';document.getElementById('show').style.display='block'};
+document.getElementById('show').onclick=()=>{document.getElementById('hud').style.display='';document.getElementById('show').style.display='none'};
+const h=location.hash.slice(1);const hi=TOUR.findIndex(t=>t[0]===h);go(hi>=0?hi:0);
+</script></body></html>

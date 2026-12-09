@@ -1,0 +1,34 @@
+# your project data (never commit photos, renders or models)
+photos/
+wide/
+wide_in/
+renders/
+splat/
+out/
+ph/
+depth/
+logs/
+check/
+stills/
+frames/
+*.blend
+*.blend1
+*.ply
+*.mp4
+cams.json
+cams_all.json
+focal.json
+tour.json
+widen.json
+tour_shots.json
+unreal/Den/
+unreal/out/
+unreal/py/job.json
+unreal/py_log.txt
+unreal/*.log
+# tools and environments installed by setup
+tools/
+.venv/
+node_modules/
+__pycache__/
+.DS_Store

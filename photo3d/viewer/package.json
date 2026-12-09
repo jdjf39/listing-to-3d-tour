@@ -1,0 +1,9 @@
+{
+  "name": "listing-3d-viewer",
+  "private": true,
+  "description": "Viewer for listing photos turned into 3D Gaussian splats (three.js + Spark)",
+  "dependencies": {
+    "three": "0.180.0",
+    "@sparkjsdev/spark": "2.4.0"
+  }
+}

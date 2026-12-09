@@ -1,0 +1,9 @@
+# scripts in photo3d/, scripts/ (camera solve, grading, edits)
+numpy
+scipy
+pillow
+plyfile
+opencv-python
+# scripts/depth.py (monocular depth for the camera solve) runs a Hugging Face depth model
+torch
+transformers

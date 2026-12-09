@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>tour render</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{
+ "three":"./node_modules/three/build/three.module.js",
+ "three/addons/":"./node_modules/three/examples/jsm/",
+ "@sparkjsdev/spark":"./node_modules/@sparkjsdev/spark/dist/spark.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from "three";
+import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+const W=innerWidth,H=innerHeight;
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(50,W/H,0.02,500);
+const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+renderer.setPixelRatio(1);renderer.setSize(W,H);document.body.appendChild(renderer.domElement);
+const spark=new SparkRenderer({renderer});scene.add(spark);
+const V=(a)=>new THREE.Vector3(a[0],a[2],-a[1]);
+const man=await (await fetch('world/manifest.json')).json();
+const FOC=await (await fetch('focal.json')).json();
+const PJ=await fetch('photos.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
+const PORT=new Set(Object.keys(PJ).filter(k=>PJ[k][1]>PJ[k][0]));
+const world=new THREE.Group();world.rotation.x=-Math.PI/2;scene.add(world);
+let shot=null, meshes=[];
+function fitFov(vfov,aspect,zoom){const tv=Math.tan(THREE.MathUtils.degToRad(vfov)/2),th=tv*aspect;const t=Math.min(tv,th/(W/H))/zoom;return THREE.MathUtils.radToDeg(2*Math.atan(t))}
+// prepare shot: n = photo id, opts {yaw:[a,b], pitch:[a,b], zoom:[a,b]}
+window.prep=async (n,opts)=>{
+  for(const m of meshes){m.parent.remove(m);m.dispose&&m.dispose()} meshes=[];
+  if(man[n]){
+    const a=new SplatMesh({url:`world/${n}.ply`}),b=new SplatMesh({url:`world/${n}_spot.ply`});world.add(a);world.add(b);meshes=[a,b];
+    await Promise.all(meshes.map(m=>m.initialized));
+    const c=man[n];shot={n,house:true,pos:V(c.pos),fwd:V(c.fwd).normalize(),up:V(c.up).normalize(),vfov:c.vfov,aspect:c.aspect,o:opts};
+  }else{
+    const m=new SplatMesh({url:`out2/${n}.ply`});m.quaternion.set(1,0,0,0);scene.add(m);meshes=[m];await m.initialized;
+    const asp=PJ[n]?PJ[n][0]/PJ[n][1]:1.5,Hh=2560/asp;
+    shot={n,house:false,pos:new THREE.Vector3(),fwd:new THREE.Vector3(0,0,-1),up:new THREE.Vector3(0,1,0),vfov:THREE.MathUtils.radToDeg(2*Math.atan(Hh/2/FOC[n])),aspect:asp,o:opts};
+  }
+  // warm up the sorter
+  for(let i=0;i<6;i++){draw(0);await new Promise(r=>requestAnimationFrame(r))}
+  return true;
+};
+const lerp=(a,b,k)=>a+(b-a)*k, sm=k=>k*k*(3-2*k);
+function draw(k){
+  const s=shot,o=s.o,e=sm(k);
+  const y=lerp(o.yaw[0],o.yaw[1],e),p=lerp(o.pitch[0],o.pitch[1],e),z=lerp(o.zoom[0],o.zoom[1],e);
+  const right=new THREE.Vector3().crossVectors(s.fwd,s.up).normalize();
+  const fwd=s.fwd.clone().applyAxisAngle(s.up,-y).applyAxisAngle(right,-p);
+  if(!s.house){const piv=s.pos.clone().addScaledVector(s.fwd,3);camera.position.copy(piv).addScaledVector(fwd,-3)}
+  else camera.position.copy(s.pos).addScaledVector(fwd,lerp(o.push?o.push[0]:0,o.push?o.push[1]:0,e));
+  camera.up.copy(s.up);camera.lookAt(camera.position.clone().add(fwd));
+  const zz=s.house?z:z+Math.abs(y)*2.2+Math.abs(p)*2.2;
+  camera.fov=fitFov(s.vfov,s.aspect,zz);camera.updateProjectionMatrix();
+  renderer.render(scene,camera);
+}
+// render frame k and wait 2 rAFs so the splat sort catches up
+window.frame=async (k)=>{draw(k);await new Promise(r=>requestAnimationFrame(r));draw(k);await new Promise(r=>requestAnimationFrame(r));draw(k);return true};
+window.READY=true;
+</script></body></html>

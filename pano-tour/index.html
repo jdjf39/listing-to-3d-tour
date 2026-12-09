@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Den on Daniels: 360 tour</title>
+<style>
+  :root { --ink: #f4efe6; --glass: rgba(20, 18, 15, .55); --line: rgba(255,255,255,.18); --accent: #e8a35a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0d0c0b; color: var(--ink); font: 14px/1.3 -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas.drag { cursor: grabbing; }
+  #fade { position: fixed; inset: 0; background: #0d0c0b; opacity: 0; pointer-events: none; transition: opacity .35s ease; }
+  #fade.on { opacity: 1; }
+  .hud { position: fixed; background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 14px; }
+  #title { top: 16px; left: 16px; padding: 12px 16px; }
+  #title b { display: block; font-size: 16px; letter-spacing: .01em; }
+  #title span { opacity: .7; font-size: 12px; }
+  #rooms { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; padding: 5px; }
+  #rooms button { all: unset; white-space: nowrap; cursor: pointer; padding: 8px 14px; border-radius: 10px; font-size: 13px; opacity: .75; transition: background .2s, opacity .2s, transform .12s; }
+  #rooms button:hover { opacity: 1; background: rgba(255,255,255,.08); }
+  #rooms button:active { transform: scale(.97); }
+  #rooms button.on { opacity: 1; background: var(--ink); color: #1a1714; }
+  #map { right: 16px; bottom: 16px; padding: 10px; width: 170px; }
+  #map svg { display: block; width: 100%; height: auto; }
+  #map .room { fill: rgba(255,255,255,.06); stroke: rgba(255,255,255,.35); stroke-width: .06; }
+  #map .dot { fill: var(--ink); cursor: pointer; }
+  #map .dot.on { fill: var(--accent); }
+  #map .cone { fill: rgba(232,163,90,.35); }
+  .hot { position: fixed; left: 0; top: 0; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 6px; cursor: pointer; pointer-events: auto; user-select: none; }
+  .hot i { width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(255,255,255,.9); background: rgba(255,255,255,.18); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); box-shadow: 0 4px 18px rgba(0,0,0,.35); transition: transform .2s cubic-bezier(.2,.8,.2,1.2), background .2s; }
+  .hot i::after { content: ""; display: block; width: 12px; height: 12px; margin: 15px auto; border-radius: 50%; background: #fff; }
+  .hot:hover i { transform: scale(1.12); background: rgba(255,255,255,.32); }
+  .hot:active i { transform: scale(.95); }
+  .hot span { padding: 4px 9px; border-radius: 8px; background: var(--glass); font-size: 12px; white-space: nowrap; opacity: 0; transform: translateY(-4px); transition: opacity .2s, transform .2s; }
+  .hot:hover span { opacity: 1; transform: none; }
+  #hint { top: 16px; right: 16px; padding: 8px 12px; font-size: 12px; opacity: .8; transition: opacity .6s; }
+  @media (max-width: 640px) { #map { width: 120px; } #rooms button { padding: 8px 10px; font-size: 12px; } #hint { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hots"></div>
+<div id="fade"></div>
+<div id="title" class="hud"><b>Den on Daniels</b><span>Orlando · 360° tour</span></div>
+<div id="hint" class="hud">Drag to look around · click the circles to walk</div>
+<nav id="rooms" class="hud"></nav>
+<div id="map" class="hud"></div>
+<script>
+// Spots match scenes/pano.py: world x, y, eye z, floor z, yaw (deg) the panorama centre faces.
+const X1 = 7.54;
+const SPOTS = {
+  liv:   { name: 'Living room', x: 4.3, y: 2.7, z: 1.55, floor: 0, yaw: -30 },
+  kit:   { name: 'Kitchen',     x: 2.0, y: 2.5, z: 1.55, floor: 0, yaw: 200 },
+  bed:   { name: 'Bedroom',     x: 4.3, y: 5.1, z: 1.55, floor: 0, yaw: 45 },
+  deck:  { name: 'Deck',        x: X1 + 1.2, y: 4.1, z: 1.36, floor: -0.19, yaw: -90 },
+  front: { name: 'Outside',     x: X1 + 5.6, y: 2.45, z: -1.3, floor: -2.92, yaw: 180 },
+};
+const LINKS = { liv: ['kit', 'bed', 'deck'], kit: ['liv', 'bed'], bed: ['liv', 'deck'], deck: ['liv', 'bed', 'front'], front: ['deck'] };
+// Where the circle sits when the walk goes through a doorway (x, y, floor z), so it lands in the door, not on a wall.
+const VIA = { 'liv>deck': [7.25, 2.37, 0], 'deck>liv': [7.85, 2.37, -0.19], 'bed>deck': [7.25, 5.93, 0], 'deck>bed': [7.85, 5.93, -0.19] };
+const ORDER = ['front', 'deck', 'liv', 'kit', 'bed'];
+
+const D = Math.PI / 180;
+// Direction convention: theta = angle to the LEFT of the panorama centre, phi = up.
+function hotDir(a, b) {
+  const A = SPOTS[a], v = VIA[a + '>' + b];
+  const B = v ? { x: v[0], y: v[1], floor: v[2] } : SPOTS[b];
+  const az = Math.atan2(B.y - A.y, B.x - A.x);           // world azimuth, CCW from +x (seen from above = turning left)
+  let th = az - A.yaw * D;
+  th = Math.atan2(Math.sin(th), Math.cos(th));
+  const dist = Math.hypot(B.x - A.x, B.y - A.y);
+  const ph = Math.atan2((B.floor + 0.02) - A.z, dist);    // the circle sits on the floor where you would stand
+  return [th, Math.max(ph, -1.2)];
+}
+
+// ---------- WebGL: one full-screen pass that samples the equirectangular image per pixel ----------
+const cv = document.getElementById('c');
+const gl = cv.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+const vs = `attribute vec2 p; varying vec2 q; void main(){ q = p; gl_Position = vec4(p, 0., 1.); }`;
+const fs = `precision highp float; varying vec2 q; uniform sampler2D tex; uniform vec2 view; uniform float tf; uniform float asp;
+const float PI = 3.14159265;
+void main(){
+  vec3 r = normalize(vec3(q.x * tf * asp, q.y * tf, 1.));
+  float cp = cos(view.y), sp = sin(view.y);
+  r = vec3(r.x, r.y * cp + r.z * sp, -r.y * sp + r.z * cp);          // pitch
+  float cy = cos(view.x), sy = sin(view.x);
+  r = vec3(r.x * cy - r.z * sy, r.y, r.x * sy + r.z * cy);           // yaw (positive = look left)
+  float th = atan(-r.x, r.z), ph = asin(clamp(r.y, -1., 1.));
+  vec2 uv = vec2(.5 - th / (2. * PI), .5 - ph / PI);
+  gl_FragColor = texture2D(tex, uv);
+}`;
+function sh(t, s) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); return o; }
+const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(pr); gl.useProgram(pr);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = n => gl.getUniformLocation(pr, n);
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+let yaw = 0, pitch = -0.08, fov = 80, cur = null, vyaw = 0, dirty = true;
+const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+const cache = {};
+function load(id) {
+  if (cache[id]) return cache[id];
+  return cache[id] = new Promise(res => {
+    const im = new Image(); im.decoding = 'async';
+    im.onload = () => {
+      let src = im;
+      if (im.width > maxTex) { const c = document.createElement('canvas'); c.width = maxTex; c.height = maxTex / 2; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); src = c; }
+      res(src);
+    };
+    im.src = `pano/${id}.jpg`;
+  });
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; gl.viewport(0, 0, cv.width, cv.height); dirty = true;
+}
+addEventListener('resize', resize); resize();
+
+// project an image-space direction (theta left, phi up) to screen px, or null when behind
+function project(th, ph) {
+  let x = -Math.sin(th) * Math.cos(ph), y = Math.sin(ph), z = Math.cos(th) * Math.cos(ph);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);          // inverse yaw
+  [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);      // inverse pitch
+  [y, z] = [y * cp - z * sp, y * sp + z * cp];
+  if (z <= 0.05) return null;
+  const tf = Math.tan(fov * D / 2), asp = innerWidth / innerHeight;
+  return [(x / z / (tf * asp) * 0.5 + 0.5) * innerWidth, (0.5 - y / z / tf * 0.5) * innerHeight];
+}
+
+const hotsEl = document.getElementById('hots');
+let hots = [];
+function buildHots() {
+  hotsEl.innerHTML = ''; hots = [];
+  for (const b of LINKS[cur]) {
+    const el = document.createElement('div'); el.className = 'hot';
+    el.innerHTML = `<i></i><span>${SPOTS[b].name}</span>`;
+    el.addEventListener('click', () => go(b));
+    hotsEl.appendChild(el); hots.push({ el, dir: hotDir(cur, b) });
+  }
+}
+
+function frame() {
+  if (!drag && Math.abs(vyaw) > 1e-5) { yaw += vyaw; vyaw *= 0.92; dirty = true; }
+  if (dirty && cur) {
+    gl.uniform2f(U('view'), yaw, pitch); gl.uniform1f(U('tf'), Math.tan(fov * D / 2)); gl.uniform1f(U('asp'), innerWidth / innerHeight);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    for (const h of hots) {
+      const p = project(h.dir[0], h.dir[1]);
+      if (p) { h.el.style.display = 'flex'; h.el.style.transform = `translate(${p[0]}px, ${p[1]}px) translate(-50%, -50%)`; }
+      else h.el.style.display = 'none';
+    }
+    drawMap(); dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+const fade = document.getElementById('fade');
+async function go(id, keepView) {
+  if (id === cur) return;
+  const prev = cur;
+  if (prev) { fade.classList.add('on'); await new Promise(r => setTimeout(r, 330)); }
+  const img = await load(id);
+  gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+  // keep facing the same world direction you walked in, so the move feels continuous
+  if (prev && !keepView) {
+    const az = Math.atan2(SPOTS[id].y - SPOTS[prev].y, SPOTS[id].x - SPOTS[prev].x);
+    yaw = az - SPOTS[id].yaw * D;
+  } else if (!prev) yaw = 0;
+  pitch = -0.08; vyaw = 0; cur = id; buildHots(); dirty = true;
+  document.querySelectorAll('#rooms button').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+  fade.classList.remove('on');
+  for (const n of LINKS[id]) load(n);                     // preload neighbours
+  history.replaceState(null, '', '#' + id);
+}
+
+// ---------- input ----------
+let drag = false, lx = 0, ly = 0, lt = 0;
+cv.addEventListener('pointerdown', e => { drag = true; lx = e.clientX; ly = e.clientY; lt = performance.now(); vyaw = 0; cv.setPointerCapture(e.pointerId); cv.classList.add('drag'); hideHint(); });
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const k = (fov * D) / innerHeight;
+  const dx = (e.clientX - lx) * k, dy = (e.clientY - ly) * k;
+  yaw += dx; pitch = Math.max(-1.45, Math.min(1.45, pitch + dy));
+  const now = performance.now(); vyaw = dx / Math.max(1, (now - lt) / 16.7); lt = now;
+  lx = e.clientX; ly = e.clientY; dirty = true;
+});
+const end = () => { drag = false; cv.classList.remove('drag'); };
+cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+cv.addEventListener('wheel', e => { e.preventDefault(); fov = Math.max(35, Math.min(100, fov + e.deltaY * 0.05)); dirty = true; }, { passive: false });
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') yaw += 0.08; else if (e.key === 'ArrowRight') yaw -= 0.08;
+  else if (e.key === 'ArrowUp') pitch = Math.min(1.45, pitch + 0.06); else if (e.key === 'ArrowDown') pitch = Math.max(-1.45, pitch - 0.06);
+  else return; dirty = true;
+});
+const hint = document.getElementById('hint');
+function hideHint() { hint.style.opacity = 0; }
+
+// ---------- room buttons + floor plan ----------
+const rooms = document.getElementById('rooms');
+for (const id of ORDER) {
+  const b = document.createElement('button'); b.textContent = SPOTS[id].name; b.dataset.id = id;
+  b.addEventListener('click', () => go(id)); rooms.appendChild(b);
+}
+const mapEl = document.getElementById('map');
+// plan view: x right, y up (flip y for SVG)
+const minX = -0.5, maxX = X1 + 6.5, minY = -0.5, maxY = 8.5;
+const sx = x => x - minX, sy = y => maxY - y;
+function drawMap() {
+  const s = SPOTS[cur];
+  const look = s.yaw * D + yaw;                           // world azimuth the viewer faces
+  const half = fov * D * (innerWidth / innerHeight) / 2, r = 2.2;
+  const p = (a) => `${sx(s.x + Math.cos(a) * r)},${sy(s.y + Math.sin(a) * r)}`;
+  mapEl.innerHTML = `<svg viewBox="0 0 ${maxX - minX} ${maxY - minY}">
+    <rect class="room" x="${sx(0)}" y="${sy(7.6)}" width="${X1}" height="7.6" rx=".15"/>
+    <rect class="room" x="${sx(X1)}" y="${sy(7.6)}" width="2.4" height="7.6" rx=".1"/>
+    <polygon class="cone" points="${sx(s.x)},${sy(s.y)} ${p(look - Math.min(half, 1))} ${p(look + Math.min(half, 1))}"/>
+    ${ORDER.map(id => `<circle class="dot ${id === cur ? 'on' : ''}" data-id="${id}" cx="${sx(SPOTS[id].x)}" cy="${sy(SPOTS[id].y)}" r=".38"/>`).join('')}
+  </svg>`;
+  mapEl.querySelectorAll('.dot').forEach(d => d.addEventListener('click', () => go(d.dataset.id)));
+}
+
+go(location.hash.slice(1) in SPOTS ? location.hash.slice(1) : 'liv');
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

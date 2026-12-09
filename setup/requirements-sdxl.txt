@@ -1,0 +1,5 @@
+# photo3d/widen.py --backend sdxl (free local outpainting, ~7 GB model download on first run)
+diffusers
+accelerate
+transformers
+safetensors
